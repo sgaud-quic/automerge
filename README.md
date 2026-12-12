@@ -25,11 +25,24 @@ $ Setup a config file.
   $HOME/.automerge/config, or point to an existing with using --config/-f
   option
 
+  Alternatively, pass a YAML file with --yaml-config. The baseline and topics
+  are fetched from their configured branches:
+
+  baseline:
+    repo: "https://github.com/qualcomm-linux/kernel.git"
+    branch: qcom-next-staging
+
+  topics:
+    - name: tech/bsp/clk
+      repo: "https://github.com/qualcomm-linux/kernel-topics.git"
+      branch: tech/bsp/clk
+
 $ export LOCAL_LINUX_REPO=~/work/sources/linux-ci.git
 $ export RR_CACHE=ssh://git@git.linaro.org/landing-teams/working/qualcomm/automerge-rrcache.git
 
 (Interactive run)
 $ ci-merge -l $LOCAL_LINUX_REPO -c $RR_CACHE -f ~/.automerge/automerge-ci.conf -n
+$ ci-merge -l $LOCAL_LINUX_REPO -c $RR_CACHE --yaml-config ~/.automerge/topics.yml -n
 
 ## Conflict Resolution and sharing a rerere cache within a team
 

@@ -111,6 +111,9 @@ RERERE_CACHE=""
 
 RERERE_CACHE_DIR=""
 
+# YAML topic configuration. When set, CONFIG is generated from this file and
+# contains: <name> <repo> <branch>.
+YAML_CONFIG=""
 # Global variable to test if a change occured during the last merge
 # or not. If one branch is added, deleted or updated, this variable
 # will be different from zero and will lead to the merge operation
@@ -140,6 +143,7 @@ Help() {
     echo "	 -t|--track tag|head	: Changes on the latest tag or HEAD on branch [$TRACK]"
     echo "	 -c|--cache <name>	: URL to rerere cache repository [$RERERE_CACHE]"
     echo "	 -f|--config <name>	: Config file listing branches to be merged [$CONFIG]"
+    echo "	 -Y|--yaml-config <name>	: YAML topic file listing branches to be merged [$YAML_CONFIG]"
     echo "	 -n|--interactive	: Whether to run the tool interactively [$INTERACTIVE]"
     echo "	 -y|--force		: Whether to force merging the branches [$FORCE]"
 
@@ -152,8 +156,8 @@ Help() {
 #
 options_setup() {
 
-    SHORTOPT="hnl:r:b:i:t:c:f:y"
-    LONGOPT="help,interactive,local:,remote:,baseline:,integ:,track:,cache:,config:,force"
+    SHORTOPT="hnl:r:b:i:t:c:f:yY:"
+    LONGOPT="help,interactive,local:,remote:,baseline:,integ:,track:,cache:,config:,yaml-config:,force"
 
     OPTS=$(getopt -o $SHORTOPT -l $LONGOPT -- "$@")
 
@@ -217,6 +221,9 @@ options_setup() {
 
 	    --config|-f)
 		CONFIG=$1
+		;;
+	    --yaml-config|-Y)
+		YAML_CONFIG=$1
 		;;
 	    --)
 		break
@@ -305,7 +312,122 @@ git_rerere_update() {
 #
 # Check we have a configuration file before continuing
 #
+parse_yaml_config() {
+    local yaml_config=$1
+
+    if [ ! -f "$yaml_config" ]; then
+	echo "YAML configuration file not found: $yaml_config"
+	exit 1
+    fi
+
+    awk '
+    function trim(value) {
+        sub(/^[[:space:]]+/, "", value)
+        sub(/[[:space:]]+$/, "", value)
+        return value
+    }
+
+    function clean_value(value) {
+        value = trim(value)
+        if (value == "null")
+            return ""
+        if (value ~ /^".*"$/ || value ~ /^'"'"'.*'"'"'$/) {
+            sub(/^./, "", value)
+            sub(/.$/, "", value)
+        }
+        return value
+    }
+
+    function get_value(line) {
+        sub(/^[^:]*:[[:space:]]*/, "", line)
+        return clean_value(line)
+    }
+
+    function emit_baseline() {
+        if (baseline_emitted)
+            return
+        if (baseline_repo == "" || baseline_branch == "") {
+            print "Invalid YAML baseline: repo and branch are required" > "/dev/stderr"
+            exit 1
+        }
+        print "baseline\t" baseline_repo "\t" baseline_branch
+        baseline_emitted = 1
+    }
+
+    function emit_topic() {
+        if (name == "")
+            return
+        if (repo == "" || branch == "") {
+            printf "Invalid YAML topic '%s': name, repo and branch are required\n", name > "/dev/stderr"
+            exit 1
+        }
+        print name "\t" repo "\t" branch
+        count++
+    }
+
+    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+
+    /^[[:space:]]*baseline:[[:space:]]*$/ {
+        section = "baseline"
+        next
+    }
+
+    /^[[:space:]]*topics:[[:space:]]*$/ {
+        emit_baseline()
+        section = "topics"
+        next
+    }
+
+    /^[[:space:]]*-[[:space:]]*name:[[:space:]]*/ {
+        if (section != "topics")
+            next
+        emit_topic()
+        line = $0
+        sub(/^[[:space:]]*-[[:space:]]*/, "", line)
+        name = get_value(line)
+        repo = branch = ""
+        next
+    }
+
+    /^[[:space:]]*repo:[[:space:]]*/ {
+        if (section == "baseline")
+            baseline_repo = get_value($0)
+        else if (section == "topics")
+            repo = get_value($0)
+        next
+    }
+
+    /^[[:space:]]*branch:[[:space:]]*/ {
+        if (section == "baseline")
+            baseline_branch = get_value($0)
+        else if (section == "topics")
+            branch = get_value($0)
+        next
+    }
+
+    END {
+        emit_baseline()
+        emit_topic()
+        if (count == 0) {
+            print "YAML configuration does not contain any topics" > "/dev/stderr"
+            exit 1
+        }
+    }
+    ' "$yaml_config"
+}
+
 config_setup() {
+
+    if [ -n "$YAML_CONFIG" -a -n "$CONFIG" ]; then
+	echo "Use either --config or --yaml-config, not both."
+	exit 1
+    fi
+
+    if [ -n "$YAML_CONFIG" ]; then
+	CONFIG=$(mktemp /tmp/ci-merge-yaml.XXXXXX)
+	parse_yaml_config "$YAML_CONFIG" > "$CONFIG" || exit 1
+	return
+    fi
 
     # The configuration file containing the name + url + branch
     if [ -z "${CONFIG}" ]; then
