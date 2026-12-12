@@ -112,8 +112,9 @@ RERERE_CACHE=""
 RERERE_CACHE_DIR=""
 
 # YAML topic configuration. When set, CONFIG is generated from this file and
-# contains: <name> <repo> <branch>.
+# contains: <name> <repo> <branch> <sha>.
 YAML_CONFIG=""
+CONFIG_IS_YAML=0
 # Global variable to test if a change occured during the last merge
 # or not. If one branch is added, deleted or updated, this variable
 # will be different from zero and will lead to the merge operation
@@ -143,7 +144,7 @@ Help() {
     echo "	 -t|--track tag|head	: Changes on the latest tag or HEAD on branch [$TRACK]"
     echo "	 -c|--cache <name>	: URL to rerere cache repository [$RERERE_CACHE]"
     echo "	 -f|--config <name>	: Config file listing branches to be merged [$CONFIG]"
-    echo "	 -Y|--yaml-config <name>	: YAML topic file listing branches to be merged [$YAML_CONFIG]"
+    echo "	 -Y|--yaml-config <name>	: YAML topic file listing pinned SHAs to be merged [$YAML_CONFIG]"
     echo "	 -n|--interactive	: Whether to run the tool interactively [$INTERACTIVE]"
     echo "	 -y|--force		: Whether to force merging the branches [$FORCE]"
 
@@ -346,22 +347,22 @@ parse_yaml_config() {
     function emit_baseline() {
         if (baseline_emitted)
             return
-        if (baseline_repo == "" || baseline_branch == "") {
-            print "Invalid YAML baseline: repo and branch are required" > "/dev/stderr"
+        if (baseline_repo == "" || baseline_branch == "" || baseline_sha == "") {
+            print "Invalid YAML baseline: repo, branch and sha are required" > "/dev/stderr"
             exit 1
         }
-        print "baseline\t" baseline_repo "\t" baseline_branch
+        print "baseline\t" baseline_repo "\t" baseline_branch "\t" baseline_sha
         baseline_emitted = 1
     }
 
     function emit_topic() {
         if (name == "")
             return
-        if (repo == "" || branch == "") {
-            printf "Invalid YAML topic '%s': name, repo and branch are required\n", name > "/dev/stderr"
+        if (repo == "" || branch == "" || sha == "") {
+            printf "Invalid YAML topic '%s': name, repo, branch and sha are required\n", name > "/dev/stderr"
             exit 1
         }
-        print name "\t" repo "\t" branch
+        print name "\t" repo "\t" branch "\t" sha
         count++
     }
 
@@ -385,7 +386,7 @@ parse_yaml_config() {
         line = $0
         sub(/^[[:space:]]*-[[:space:]]*/, "", line)
         name = get_value(line)
-        repo = branch = ""
+        repo = branch = sha = ""
         next
     }
 
@@ -402,6 +403,14 @@ parse_yaml_config() {
             baseline_branch = get_value($0)
         else if (section == "topics")
             branch = get_value($0)
+        next
+    }
+
+    /^[[:space:]]*sha:[[:space:]]*/ {
+        if (section == "baseline")
+            baseline_sha = get_value($0)
+        else if (section == "topics")
+            sha = get_value($0)
         next
     }
 
@@ -426,6 +435,7 @@ config_setup() {
     if [ -n "$YAML_CONFIG" ]; then
 	CONFIG=$(mktemp /tmp/ci-merge-yaml.XXXXXX)
 	parse_yaml_config "$YAML_CONFIG" > "$CONFIG" || exit 1
+	CONFIG_IS_YAML=1
 	return
     fi
 
@@ -468,6 +478,11 @@ baseline_branch_setup() {
 
 	    REMOTE_URL=$(git remote -v | grep "^$REMOTE_NAME\b" | grep fetch | awk '{ print $2 }')
 	    REMOTE_BRANCH=$(echo $LINE | awk '{print $3}')
+	    REMOTE_SHA=$(echo $LINE | awk '{print $4}')
+	    if [ $CONFIG_IS_YAML -eq 1 -a "$REMOTE_SHA" != "" ]; then
+		BASELINE_BRANCH=$REMOTE_SHA
+		break
+	    fi
 	    if [ "$REMOTE_BRANCH" != "" ]; then
 		BASELINE_BRANCH=remotes/$REMOTE_NAME/$REMOTE_BRANCH
 		break
@@ -667,6 +682,7 @@ do_update_remote() {
 	echo $LINE | egrep -q '(^#|^\s*$|^\s*\t*#)' && continue
 
 	REMOTE_NAME=$(echo $LINE | awk '{ print $1 }')
+	REMOTE_SHA=$(echo $LINE | awk '{ print $4 }')
 
 	if [ "$REMOTE_NAME" = "$BASELINE" ]; then
 		continue
@@ -674,8 +690,20 @@ do_update_remote() {
 
 	echo "Updating $REMOTE_NAME"
 
+	SHA_PRESENT=0
+	if [ -n "$REMOTE_SHA" ]; then
+	    git rev-parse --quiet --verify "$REMOTE_SHA^{commit}" > /dev/null
+	    SHA_PRESENT=$?
+	fi
+
 	RES=$(git remote update $REMOTE_NAME 2>&1 | wc -l)
-	if [ $RES -gt 1 ]; then
+	if [ -n "$REMOTE_SHA" ]; then
+	    git rev-parse --quiet --verify "$REMOTE_SHA^{commit}" > /dev/null
+	    if [ $SHA_PRESENT -ne 0 -a $? -eq 0 ]; then
+		echo "$REMOTE_NAME has fetched pinned SHA $REMOTE_SHA."
+		UPDATED=$((UPDATED + 1))
+	    fi
+	elif [ $RES -gt 1 ]; then
 	    echo "$REMOTE_NAME has changed."
 	    UPDATED=$((UPDATED + 1))
 	fi
@@ -752,13 +780,20 @@ while read LINE; do
     REMOTE_NAME=$(echo $LINE | awk '{ print $1 }')
     REMOTE_URL=$(echo $LINE | awk '{print $2}')
     REMOTE_BRANCH=$(echo $LINE | awk '{print $3}')
+    REMOTE_SHA=$(echo $LINE | awk '{print $4}')
 
     if [ "$REMOTE_NAME" = "$BASELINE" ]; then
 	continue
     fi
 
-    git rev-parse --quiet --verify "override/$REMOTE_NAME"
-    if [ $? -eq 0 ]; then
+    if [ -n "$REMOTE_SHA" ]; then
+        MERGER="$REMOTE_SHA"
+        git rev-parse --quiet --verify "$MERGER^{commit}" > /dev/null
+        if [ $? -ne 0 ]; then
+            git fetch $REMOTE_NAME $REMOTE_SHA
+        fi
+        git rev-parse --quiet --verify "$MERGER^{commit}" > /dev/null || exit 1
+    elif git rev-parse --quiet --verify "override/$REMOTE_NAME" > /dev/null; then
         MERGER="override/$REMOTE_NAME"
     else
         MERGER="$REMOTE_NAME/$REMOTE_BRANCH"
@@ -767,7 +802,11 @@ while read LINE; do
     echo "------------------------------------------"
     echo " ** Merging topic branch: $MERGER"
 
-    git merge -q --no-ff --no-edit -m "Merge remote-tracking branch $REMOTE_NAME into $INTEG_BRANCH" $MERGER
+    if [ -n "$REMOTE_SHA" ]; then
+        git merge -q --no-ff --no-edit -m "Merge $REMOTE_NAME at $REMOTE_SHA into $INTEG_BRANCH" $MERGER
+    else
+        git merge -q --no-ff --no-edit -m "Merge remote-tracking branch $REMOTE_NAME into $INTEG_BRANCH" $MERGER
+    fi
     if [ $? -ne 0 ]; then
 	if [ $INTERACTIVE -eq 0 ]; then
             # try to commit, may be resolved by rerere

@@ -26,16 +26,19 @@ $ Setup a config file.
   option
 
   Alternatively, pass a YAML file with --yaml-config. The baseline and topics
-  are fetched from their configured branches:
+  are fetched from their configured branches but merged at the pinned sha
+  instead of the branch tip:
 
   baseline:
     repo: "https://github.com/qualcomm-linux/kernel.git"
     branch: qcom-next-staging
+    sha: 93f51579e7df248780214094418f205253383cc5
 
   topics:
     - name: tech/bsp/clk
       repo: "https://github.com/qualcomm-linux/kernel-topics.git"
       branch: tech/bsp/clk
+      sha: b6621533052784e753ea37738f720695d47222de
 
 $ export LOCAL_LINUX_REPO=~/work/sources/linux-ci.git
 $ export RR_CACHE=ssh://git@git.linaro.org/landing-teams/working/qualcomm/automerge-rrcache.git
